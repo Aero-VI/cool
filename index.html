@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>cool.aeroverra.com</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;overflow:hidden;background:#000;font-family:'Courier New',monospace}
+canvas#bg{position:fixed;top:0;left:0;width:100%;height:100%;z-index:0}
+canvas#particles{position:fixed;top:0;left:0;width:100%;height:100%;z-index:1;pointer-events:none}
+
+.overlay{position:fixed;top:0;left:0;width:100%;height:100%;z-index:2;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none}
+
+.title{
+  font-size:clamp(2rem,8vw,6rem);
+  font-weight:100;
+  letter-spacing:0.3em;
+  color:transparent;
+  background:linear-gradient(135deg,#00d4ff,#7b2ff7,#ff2d95,#00d4ff);
+  background-size:400% 400%;
+  -webkit-background-clip:text;
+  background-clip:text;
+  animation:shimmer 8s ease infinite;
+  text-transform:uppercase;
+  user-select:none;
+  filter:drop-shadow(0 0 40px rgba(0,212,255,0.3));
+}
+
+.subtitle{
+  font-size:clamp(0.6rem,2vw,1rem);
+  color:rgba(255,255,255,0.3);
+  letter-spacing:0.8em;
+  margin-top:1.5rem;
+  text-transform:uppercase;
+  animation:fadeIn 3s ease 1s both;
+}
+
+.hint{
+  position:fixed;
+  bottom:2rem;
+  font-size:0.7rem;
+  color:rgba(255,255,255,0.15);
+  letter-spacing:0.3em;
+  text-transform:uppercase;
+  animation:pulse 3s ease infinite, fadeIn 2s ease 3s both;
+  z-index:3;
+  pointer-events:none;
+}
+
+@keyframes shimmer{
+  0%{background-position:0% 50%}
+  50%{background-position:100% 50%}
+  100%{background-position:0% 50%}
+}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes pulse{0%,100%{opacity:0.15}50%{opacity:0.4}}
+
+.orb{
+  position:fixed;
+  border-radius:50%;
+  filter:blur(80px);
+  opacity:0.15;
+  z-index:0;
+  animation:float 20s ease-in-out infinite;
+  pointer-events:none;
+}
+.orb:nth-child(1){width:600px;height:600px;background:#7b2ff7;top:-10%;left:-10%;animation-delay:0s}
+.orb:nth-child(2){width:500px;height:500px;background:#00d4ff;bottom:-10%;right:-10%;animation-delay:-7s}
+.orb:nth-child(3){width:400px;height:400px;background:#ff2d95;top:50%;left:50%;animation-delay:-14s}
+
+@keyframes float{
+  0%,100%{transform:translate(0,0) scale(1)}
+  25%{transform:translate(100px,-50px) scale(1.1)}
+  50%{transform:translate(-50px,100px) scale(0.9)}
+  75%{transform:translate(-100px,-100px) scale(1.05)}
+}
+</style>
+</head>
+<body>
+<canvas id="bg"></canvas>
+<canvas id="particles"></canvas>
+
+<div class="orb"></div>
+<div class="orb"></div>
+<div class="orb"></div>
+
+<div class="overlay">
+  <div class="title">AEROVERRA</div>
+  <div class="subtitle">Explore the void</div>
+</div>
+
+<div class="hint">move your mouse &middot; click to ignite &middot; scroll to warp</div>
+
+<script>
+// ============================================
+// SHADER-BASED BACKGROUND (WebGL Fluid-ish)
+// ============================================
+const bgCanvas = document.getElementById('bg');
+const gl = bgCanvas.getContext('webgl') || bgCanvas.getContext('experimental-webgl');
+
+let W, H, mouse = {x: 0.5, y: 0.5, vx: 0, vy: 0}, clicking = false, scrollZ = 0;
+let prevMouse = {x: 0.5, y: 0.5};
+
+function resize() {
+  W = window.innerWidth;
+  H = window.innerHeight;
+  bgCanvas.width = W;
+  bgCanvas.height = H;
+  pCanvas.width = W;
+  pCanvas.height = H;
+  if (gl) gl.viewport(0, 0, W, H);
+}
+
+const pCanvas = document.getElementById('particles');
+const ctx = pCanvas.getContext('2d');
+
+// WebGL Shader Background
+if (gl) {
+  const vs = `attribute vec2 p;void main(){gl_Position=vec4(p,0,1);}`;
+  const fs = `
+  precision highp float;
+  uniform float t;
+  uniform vec2 r;
+  uniform vec2 m;
+  uniform vec2 mv;
+  uniform float click;
+  uniform float warp;
+
+  #define PI 3.14159265
+
+  // Simplex-ish noise
+  vec3 mod289(vec3 x){return x-floor(x*(1./289.))*289.;}
+  vec2 mod289(vec2 x){return x-floor(x*(1./289.))*289.;}
+  vec3 permute(vec3 x){return mod289(((x*34.)+1.)*x);}
+
+  float snoise(vec2 v){
+    const vec4 C=vec4(0.211324865405187,0.366025403784439,-0.577350269189626,0.024390243902439);
+    vec2 i=floor(v+dot(v,C.yy));
+    vec2 x0=v-i+dot(i,C.xx);
+    vec2 i1;
+    i1=(x0.x>x0.y)?vec2(1,0):vec2(0,1);
+    vec4 x12=x0.xyxy+C.xxzz;
+    x12.xy-=i1;
+    i=mod289(i);
+    vec3 p=permute(permute(i.y+vec3(0,i1.y,1.))+i.x+vec3(0,i1.x,1.));
+    vec3 m=max(0.5-vec3(dot(x0,x0),dot(x12.xy,x12.xy),dot(x12.zw,x12.zw)),0.);
+    m=m*m;m=m*m;
+    vec3 x=2.*fract(p*C.www)-1.;
+    vec3 h=abs(x)-0.5;
+    vec3 ox=floor(x+0.5);
+    vec3 a0=x-ox;
+    m*=1.79284291400159-0.85373472095314*(a0*a0+h*h);
+    vec3 g;
+    g.x=a0.x*x0.x+h.x*x0.y;
+    g.yz=a0.yz*x12.xz+h.yz*x12.yw;
+    return 130.*dot(m,g);
+  }
+
+  float fbm(vec2 p){
+    float f=0.,a=0.5;
+    for(int i=0;i<6;i++){
+      f+=a*snoise(p);
+      p*=2.07;
+      a*=0.48;
+    }
+    return f;
+  }
+
+  void main(){
+    vec2 uv=gl_FragCoord.xy/r;
+    vec2 p=(gl_FragCoord.xy*2.-r)/min(r.x,r.y);
+
+    // Warp distortion from scroll
+    float w = warp * 0.3;
+    p += w * vec2(snoise(p + t*0.1), snoise(p + t*0.1 + 100.));
+
+    // Mouse influence - fluid distortion
+    vec2 mp = m * 2.0 - 1.0;
+    mp.x *= r.x/r.y;
+    float md = length(p - mp);
+    float mInfluence = smoothstep(1.5, 0.0, md);
+    vec2 mvel = mv * 5.0;
+
+    // Warped coordinates
+    vec2 q = p + mInfluence * mvel * 0.3;
+    float tt = t * 0.15;
+
+    // Layered noise nebula
+    float n1 = fbm(q * 0.8 + tt * 0.3);
+    float n2 = fbm(q * 1.2 - tt * 0.2 + vec2(5.2, 1.3));
+    float n3 = fbm(q * 0.5 + vec2(n1, n2) * 0.5 + tt * 0.1);
+
+    // Color palette
+    vec3 c1 = vec3(0.0, 0.05, 0.15); // deep space
+    vec3 c2 = vec3(0.0, 0.3, 0.6);   // nebula blue
+    vec3 c3 = vec3(0.48, 0.18, 0.97); // purple
+    vec3 c4 = vec3(1.0, 0.18, 0.58);  // hot pink
+    vec3 c5 = vec3(0.0, 0.83, 1.0);   // cyan
+
+    float blend = n3 * 0.5 + 0.5;
+    vec3 col = mix(c1, c2, smoothstep(0.0, 0.4, blend));
+    col = mix(col, c3, smoothstep(0.3, 0.6, blend) * 0.7);
+    col = mix(col, c4, smoothstep(0.55, 0.8, blend) * 0.5);
+    col = mix(col, c5, smoothstep(0.7, 1.0, blend) * 0.3);
+
+    // Aurora bands
+    float aurora = sin(q.x * 3.0 + n1 * 4.0 + tt * 2.0) * 0.5 + 0.5;
+    aurora *= smoothstep(0.3, 0.7, n2 * 0.5 + 0.5);
+    aurora *= 0.3;
+    col += aurora * mix(c5, c3, sin(tt + q.y) * 0.5 + 0.5);
+
+    // Click burst
+    if(click > 0.01) {
+      float burst = smoothstep(0.8, 0.0, md) * click;
+      col += burst * vec3(0.5, 0.8, 1.0);
+      col += burst * 0.5 * vec3(1.0, 0.2, 0.6) * sin(md * 20.0 - t * 5.0);
+    }
+
+    // Mouse glow
+    float glow = exp(-md * 2.5) * 0.4;
+    col += glow * c5;
+
+    // Vignette
+    float vig = 1.0 - dot(uv - 0.5, uv - 0.5) * 1.5;
+    col *= vig;
+
+    // Stars
+    vec2 starUV = gl_FragCoord.xy * 0.5;
+    float star = snoise(starUV) * snoise(starUV * 1.7 + 100.0);
+    star = smoothstep(0.35, 0.4, star);
+    float twinkle = sin(t * 3.0 + snoise(starUV * 0.3) * 20.0) * 0.5 + 0.5;
+    col += star * twinkle * 0.8 * mix(vec3(1), c5, 0.3);
+
+    // Tone mapping
+    col = pow(col, vec3(0.85));
+    col = clamp(col, 0.0, 1.0);
+
+    gl_FragColor = vec4(col, 1.0);
+  }`;
+
+  function createShader(type, src) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      console.error(gl.getShaderInfoLog(s));
+      return null;
+    }
+    return s;
+  }
+
+  const prog = gl.createProgram();
+  gl.attachShader(prog, createShader(gl.VERTEX_SHADER, vs));
+  gl.attachShader(prog, createShader(gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
+  const pLoc = gl.getAttribLocation(prog, 'p');
+  gl.enableVertexAttribArray(pLoc);
+  gl.vertexAttribPointer(pLoc, 2, gl.FLOAT, false, 0, 0);
+
+  const uT = gl.getUniformLocation(prog, 't');
+  const uR = gl.getUniformLocation(prog, 'r');
+  const uM = gl.getUniformLocation(prog, 'm');
+  const uMV = gl.getUniformLocation(prog, 'mv');
+  const uClick = gl.getUniformLocation(prog, 'click');
+  const uWarp = gl.getUniformLocation(prog, 'warp');
+
+  let clickIntensity = 0;
+  let startTime = Date.now();
+
+  function renderBG() {
+    const t = (Date.now() - startTime) * 0.001;
+
+    mouse.vx = (mouse.x - prevMouse.x) * 0.5 + mouse.vx * 0.9;
+    mouse.vy = (mouse.y - prevMouse.y) * 0.5 + mouse.vy * 0.9;
+    prevMouse.x = mouse.x;
+    prevMouse.y = mouse.y;
+
+    clickIntensity *= 0.95;
+    scrollZ *= 0.97;
+
+    gl.uniform1f(uT, t);
+    gl.uniform2f(uR, W, H);
+    gl.uniform2f(uM, mouse.x, 1.0 - mouse.y);
+    gl.uniform2f(uMV, mouse.vx, -mouse.vy);
+    gl.uniform1f(uClick, clickIntensity);
+    gl.uniform1f(uWarp, scrollZ);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    requestAnimationFrame(renderBG);
+  }
+
+  window.addEventListener('mousedown', () => { clicking = true; clickIntensity = 1.0; });
+  window.addEventListener('mouseup', () => { clicking = false; });
+  window.addEventListener('wheel', (e) => { scrollZ += e.deltaY * 0.005; scrollZ = Math.max(-3, Math.min(3, scrollZ)); });
+
+  renderBG();
+}
+
+// ============================================
+// PARTICLE SYSTEM (Canvas 2D overlay)
+// ============================================
+
+const PARTICLE_COUNT = 400;
+const particles = [];
+const trails = [];
+
+class Particle {
+  constructor() { this.reset(); }
+  reset() {
+    this.x = Math.random() * W;
+    this.y = Math.random() * H;
+    this.vx = (Math.random() - 0.5) * 0.5;
+    this.vy = (Math.random() - 0.5) * 0.5;
+    this.size = Math.random() * 2 + 0.5;
+    this.life = 1;
+    this.decay = Math.random() * 0.002 + 0.001;
+    this.hue = Math.random() * 60 + 180; // cyan to purple
+    this.alpha = Math.random() * 0.5 + 0.3;
+  }
+  update() {
+    // Mouse attraction
+    const dx = mouse.x * W - this.x;
+    const dy = mouse.y * H - this.y;
+    const dist = Math.sqrt(dx * dx + dy * dy) + 1;
+    const force = clicking ? 300 : 80;
+    const attract = clicking ? -1 : 1; // repel on click
+    this.vx += (dx / dist) * (force / dist) * attract * 0.02;
+    this.vy += (dy / dist) * (force / dist) * attract * 0.02;
+
+    // Damping
+    this.vx *= 0.98;
+    this.vy *= 0.98;
+
+    this.x += this.vx;
+    this.y += this.vy;
+    this.life -= this.decay;
+
+    if (this.life <= 0 || this.x < -50 || this.x > W + 50 || this.y < -50 || this.y > H + 50) {
+      this.reset();
+    }
+  }
+  draw() {
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${this.hue}, 100%, 70%, ${this.alpha * this.life})`;
+    ctx.fill();
+  }
+}
+
+// Connection lines
+function drawConnections() {
+  for (let i = 0; i < particles.length; i++) {
+    for (let j = i + 1; j < particles.length; j++) {
+      const dx = particles[i].x - particles[j].x;
+      const dy = particles[i].y - particles[j].y;
+      const dist = dx * dx + dy * dy;
+      if (dist < 8000) {
+        const alpha = (1 - dist / 8000) * 0.15 * particles[i].life * particles[j].life;
+        ctx.beginPath();
+        ctx.moveTo(particles[i].x, particles[i].y);
+        ctx.lineTo(particles[j].x, particles[j].y);
+        ctx.strokeStyle = `rgba(0, 212, 255, ${alpha})`;
+        ctx.lineWidth = 0.5;
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+// Click burst effect
+class Burst {
+  constructor(x, y) {
+    this.x = x; this.y = y;
+    this.rings = [];
+    for (let i = 0; i < 3; i++) {
+      this.rings.push({ r: 0, maxR: 100 + i * 80, alpha: 0.6 - i * 0.15, speed: 4 + i * 2 });
+    }
+    this.particles = [];
+    for (let i = 0; i < 30; i++) {
+      const angle = (Math.PI * 2 / 30) * i;
+      const speed = Math.random() * 6 + 2;
+      this.particles.push({
+        x, y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 1,
+        size: Math.random() * 3 + 1,
+        hue: Math.random() * 60 + 260
+      });
+    }
+    this.life = 1;
+  }
+  update() {
+    this.life -= 0.02;
+    this.rings.forEach(r => { r.r += r.speed; r.alpha *= 0.96; });
+    this.particles.forEach(p => {
+      p.x += p.vx; p.y += p.vy;
+      p.vx *= 0.96; p.vy *= 0.96;
+      p.life -= 0.025;
+    });
+  }
+  draw() {
+    this.rings.forEach(r => {
+      if (r.alpha > 0.01) {
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, r.r, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(0, 212, 255, ${r.alpha * this.life})`;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    });
+    this.particles.forEach(p => {
+      if (p.life > 0) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+        ctx.fillStyle = `hsla(${p.hue}, 100%, 70%, ${p.life * 0.8})`;
+        ctx.fill();
+      }
+    });
+  }
+}
+
+const bursts = [];
+
+for (let i = 0; i < PARTICLE_COUNT; i++) particles.push(new Particle());
+
+function animateParticles() {
+  ctx.clearRect(0, 0, W, H);
+
+  // Update & draw particles
+  particles.forEach(p => { p.update(); p.draw(); });
+  drawConnections();
+
+  // Bursts
+  for (let i = bursts.length - 1; i >= 0; i--) {
+    bursts[i].update();
+    bursts[i].draw();
+    if (bursts[i].life <= 0) bursts.splice(i, 1);
+  }
+
+  // Mouse trail
+  if (Math.abs(mouse.vx) > 0.001 || Math.abs(mouse.vy) > 0.001) {
+    trails.push({
+      x: mouse.x * W, y: mouse.y * H,
+      alpha: 0.5, size: 3
+    });
+  }
+  for (let i = trails.length - 1; i >= 0; i--) {
+    const tr = trails[i];
+    ctx.beginPath();
+    ctx.arc(tr.x, tr.y, tr.size, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(0, 212, 255, ${tr.alpha})`;
+    ctx.fill();
+    tr.alpha -= 0.015;
+    tr.size *= 0.98;
+    if (tr.alpha <= 0) trails.splice(i, 1);
+  }
+
+  requestAnimationFrame(animateParticles);
+}
+
+// Event listeners
+window.addEventListener('mousemove', (e) => {
+  mouse.x = e.clientX / W;
+  mouse.y = e.clientY / H;
+});
+
+window.addEventListener('touchmove', (e) => {
+  e.preventDefault();
+  mouse.x = e.touches[0].clientX / W;
+  mouse.y = e.touches[0].clientY / H;
+}, {passive: false});
+
+window.addEventListener('click', (e) => {
+  bursts.push(new Burst(e.clientX, e.clientY));
+});
+
+window.addEventListener('touchstart', (e) => {
+  clicking = true;
+  bursts.push(new Burst(e.touches[0].clientX, e.touches[0].clientY));
+});
+window.addEventListener('touchend', () => { clicking = false; });
+
+window.addEventListener('resize', resize);
+resize();
+animateParticles();
+
+// Keyboard easter egg
+const keys = [];
+window.addEventListener('keydown', (e) => {
+  keys.push(e.key);
+  if (keys.length > 20) keys.shift();
+  if (keys.slice(-5).join('') === 'azula') {
+    // Mega burst
+    for (let i = 0; i < 10; i++) {
+      setTimeout(() => {
+        bursts.push(new Burst(
+          Math.random() * W,
+          Math.random() * H
+        ));
+      }, i * 100);
+    }
+    document.querySelector('.title').style.animation = 'none';
+    document.querySelector('.title').style.background = 'linear-gradient(135deg, #00d4ff, #ff2d95, #7b2ff7, #00ff88, #ff6600, #00d4ff)';
+    document.querySelector('.title').style.backgroundSize = '600% 600%';
+    document.querySelector('.title').style.webkitBackgroundClip = 'text';
+    document.querySelector('.title').style.backgroundClip = 'text';
+    document.querySelector('.title').style.color = 'transparent';
+    document.querySelector('.title').style.animation = 'shimmer 2s ease infinite';
+  }
+});
+
+// Auto-generate occasional ambient bursts
+setInterval(() => {
+  if (Math.random() < 0.3) {
+    bursts.push(new Burst(
+      Math.random() * W,
+      Math.random() * H
+    ));
+  }
+}, 4000);
+
+</script>
+</body>
+</html>
